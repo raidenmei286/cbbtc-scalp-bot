@@ -14,7 +14,9 @@
 //
 // - Live mode (any other window, e.g. the race): an original short-horizon
 //   scalper. Entries come from momentum bursts and dip bounces on recent
-//   closes, exits from take-profit / stop-loss bands and a maximum hold.
+//   closes, exits from take-profit / stop-loss bands, a maximum hold and
+//   a profit-protection stop that scratches a trade which gives back a
+//   solid early gain instead of letting it round-trip into a loss.
 //   A pace keeper counts filled orders against bars elapsed and loosens
 //   the entry rules when the bot is behind the trade-rate the race's
 //   guardrails demand, so it cannot sit in cash for long. Position size
@@ -62,6 +64,7 @@ const closes: number[] = []; // recent closes, USDC
 let fillCount = 0; // my filled orders so far (the race counts these)
 let lastFillSeq = -1000; // batch seq of the most recent fill
 let entrySeq = -1000; // batch seq at which the current position's fill arrived
+let peakPnlBps = 0; // best mark-to-market PnL (bps) of the current position
 let peakEquity = 1000; // USDC
 
 function retBps(back: number): number {
@@ -75,6 +78,7 @@ function noteFills(state: BarsState, batch: Batch): void {
     if (f.status !== 'filled' || f.client_id.startsWith('_')) continue;
     fillCount++;
     lastFillSeq = state.seq;
+    peakPnlBps = 0; // a fill opens or closes the position: restart its peak
     if (f.side === 'buy') entrySeq = state.seq;
   }
 }
@@ -123,8 +127,15 @@ function liveOrders(state: BarsState): OrderInput[] {
     const entry = entryPrice(state);
     const pnlBps = entry ? (close / entry - 1) * 10000 : 0;
     const heldBars = state.seq - entrySeq;
-    // take profit, stop loss, time stop, or a sharp reversal against us
-    if (pnlBps >= 42 || pnlBps <= -34 || heldBars >= 9 || retBps(3) <= -28) {
+    if (pnlBps > peakPnlBps) peakPnlBps = pnlBps;
+    // profit protection: once a trade has been up at least 24 bps, do not
+    // let it round-trip into a loss — exit if it gives back to +6 bps,
+    // which still covers the exit fee and slippage, instead of riding it
+    // down to the -34 bps stop.
+    const giveBack = peakPnlBps >= 24 && pnlBps <= 6;
+    // take profit, stop loss, time stop, a sharp reversal against us,
+    // or the profit-protection give-back above
+    if (pnlBps >= 42 || pnlBps <= -34 || heldBars >= 9 || retBps(3) <= -28 || giveBack) {
       return [{ side: 'sell', symbol: SYMBOL, qty: pos!.qty, max_slippage_bps: 300 }];
     }
     return [];
